@@ -2,12 +2,11 @@ export const trustedStorage = chrome.storage.local.setAccessLevel({ accessLevel:
 
 function scopedPrefixes(origin) {
   const prefix = "[" + JSON.stringify(origin) + ",";
-  return { read: "read:" + prefix, ignored: "ignored-list:" + prefix };
+  return ["read:", "ignored-list:", "enabled-list:"].map((namespace) => namespace + prefix);
 }
 
 export function belongsToPage(key, origin) {
-  const { read, ignored } = scopedPrefixes(origin);
-  return typeof key === "string" && (key.startsWith(read) || key.startsWith(ignored));
+  return typeof key === "string" && scopedPrefixes(origin).some((prefix) => key.startsWith(prefix));
 }
 
 export async function loadPageData(origin) {
@@ -24,8 +23,8 @@ export async function savePageData(origin, { key, value }) {
     return;
   }
 
-  if (key.startsWith("read:")) {
-    if (value !== true) throw new Error("Invalid read status.");
+  if (!key.startsWith("ignored-list:")) {
+    if (value !== true) throw new Error("Invalid page status.");
     await chrome.storage.local.set({ [key]: true });
     return;
   }

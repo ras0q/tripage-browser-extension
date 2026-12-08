@@ -24,7 +24,11 @@ The side panel shows items from the active tab. Read status is saved in your cur
 
 Open **Manage lists** in the side panel. Each list shows up to three item titles and a count of any remaining items. Click **Ignore** to remove a list from the panel and clear its dimming. Under **Ignored lists**, click **Restore** to bring the list and its saved read status back.
 
+Open **Suggested lists** and click **Enable** to track a list TriPage is unsure about. That choice is saved for the page route. Suggested lists do not appear under **Read** or **Unread** and do not dim items until enabled.
+
 Ignored lists are saved in the current Chrome profile for the page route. Query changes such as filters and pagination keep the same setting. Lists without a stable HTML ID are matched by their position in the page structure, so a site layout change can require ignoring the list again.
+
+Use **Copy diagnostics** in **Manage lists** to copy the detection rules, automatic tracking decision, item and identity counts, and the container's DOM location as JSON. The output includes DOM IDs when used to locate the container.
 
 ## Request a site-wide ignore rule
 
@@ -49,4 +53,6 @@ Reviewed rules go in [`rules/hosts.json`](rules/hosts.json) and ship with the ex
 - The extension detects standard lists, table rows, and elements marked up as list items. It can also detect repeated cards when each has a distinct link or item ID.
 - The extension skips navigation, toolbars, control-only rows, and groups of links that appear to filter the current page.
 - The extension uses item IDs, links, or text to recognize items. For items identified by text alone, editing the text can make the item appear unread. Items with identical text and no distinct ID or link are omitted.
+- When a row links to its own anchor, TriPage uses that link ahead of its other links and shows an excerpt of the row content. Timeline entries can also show the author's name.
+- Table labels use the row header when available, so a status link can share the item URL without replacing the item name.
 - TriPage uses temporary access to read the active tab URL when you click its toolbar icon. It reads page content and applies automatic dimming on sites you grant access to. The background worker keeps stored state separated by origin (scheme, hostname, and port).

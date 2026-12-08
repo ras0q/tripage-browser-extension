@@ -3,9 +3,11 @@
   globalThis.__listReadMarkerPanel = true;
 
   const itemIdAttributes = ["data-item-id", "data-id"];
+  const rowSelectors = ["ul > li", "ol > li", "[role=list] > [role=listitem]", "tbody > tr", "[role=row]"];
   const selectors = {
-    row: "ul > li, ol > li, [role=list] > [role=listitem], tbody > tr, [role=row]",
+    row: rowSelectors.join(", "),
     tableHeader: "[role=columnheader], th[scope=col]",
+    rowHeader: "th[scope=row], [role=rowheader]",
     ignored: [
       "nav", "body > header", "body > footer", "[role=banner]", "[role=contentinfo]",
       "[role=navigation]", "[role=menu]", "[role=menubar]", "[role=tablist]", "[role=toolbar]",
@@ -21,6 +23,8 @@
     itemId: itemIdAttributes.map((name) => `[${name}]`).join(", "),
   };
   const cardRules = { minSiblings: 2, maxSiblings: 150, maxAncestorDepth: 4 };
+  const siblingLinksRule = "Sibling links with distinct item IDs or URLs";
+  const repeatedCardRule = "Sibling cards matched by tag and class, with distinct item IDs or URLs";
   const normalizeText = (text) => text.replace(/\s+/g, " ").trim();
   const dataId = (row) => itemIdAttributes.map((name) => row.getAttribute(name)).find(Boolean);
   let ignoredSelector = selectors.ignored;
@@ -70,6 +74,17 @@
     }
   }
 
+  function rowPermalink(row, page) {
+    if (!row.id || document.getElementById(row.id) !== row) return;
+    const target = new URL(page);
+    target.hash = row.id;
+    const element = [...row.querySelectorAll(selectors.link)].find((link) =>
+      !link.closest(ignoredSelector) && link.origin === page.origin && link.pathname === page.pathname
+      && link.search === page.search && (link.hash === target.hash || link.hash === "#" + encodeURIComponent(row.id)),
+    );
+    if (element) return { element, url: new URL(element.href) };
+  }
+
   function isVisibleRow(row) {
     return !row.closest(ignoredSelector)
       && row.getClientRects().length > 0
@@ -97,7 +112,10 @@
   function semanticRows() {
     return [...document.querySelectorAll(selectors.row)].filter((row) =>
       isVisibleRow(row) && !row.closest("thead") && !row.querySelector(selectors.tableHeader),
-    );
+    ).map((row) => [row, {
+      container: listContainer(row),
+      rule: rowSelectors.find((selector) => row.matches(selector)),
+    }]);
   }
 
   function cardCandidates(page) {
@@ -146,10 +164,11 @@
         // Distinct identities keep repeated layout blocks from being treated as items.
         const identities = group.map((sibling) => {
           const id = dataId(sibling);
-          return id ? "id:" + id : primaryLink(sibling, page)?.url.href;
+          return id ? "id:" + id : (rowPermalink(sibling, page) ?? primaryLink(sibling, page))?.url.href;
         });
         if (identities.every(Boolean) && new Set(identities).size === group.length) {
-          rows.push(...group.map((row) => [row, parent]));
+          const rule = card.matches(selectors.link) ? siblingLinksRule : repeatedCardRule;
+          rows.push(...group.map((row) => [row, { container: parent, rule }]));
           break;
         }
       }
@@ -193,14 +212,33 @@
     return readKeyPrefix + JSON.stringify(components);
   }
 
+  function permalinkLabel(row, permalink) {
+    const excerpt = [...row.querySelectorAll("[itemprop=text], p, blockquote, pre")]
+      .find((element) => !element.closest(ignoredSelector) && normalizeText(element.textContent));
+    if (!excerpt || !permalink.querySelector("time[datetime]")) return excerpt?.textContent;
+
+    const author = [...row.querySelectorAll(selectors.link)].find((link) =>
+      (link.compareDocumentPosition(permalink) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && !excerpt.contains(link) && !link.closest(ignoredSelector)
+      && !link.getAttribute("href").startsWith("#") && normalizeText(link.textContent),
+    );
+    return author ? `${normalizeText(author.textContent)} · ${normalizeText(excerpt.textContent)}` : excerpt.textContent;
+  }
+
   function describeRow(row, page) {
-    const link = primaryLink(row, page);
+    const permalink = rowPermalink(row, page);
+    const link = permalink ?? primaryLink(row, page);
     const identity = identifyRow(row, link);
     if (!identity) return;
 
+    const header = [...row.children].find((element) => element.matches(selectors.rowHeader));
+    const labelLink = header ? primaryLink(header, page, true) : link;
+    const linkLabel = labelLink?.element.textContent.trim() || labelLink?.element.getAttribute("aria-label");
+    const label = header
+      ? linkLabel || header.getAttribute("aria-label") || header.innerText || header.textContent
+      : permalink ? permalinkLabel(row, permalink.element) : linkLabel;
     const title = normalizeText(
-      link?.element.textContent.trim() || link?.element.getAttribute("aria-label")
-      || row.getAttribute("aria-label") || row.innerText || row.textContent,
+      normalizeText(label ?? "") || row.getAttribute("aria-label") || row.innerText || row.textContent,
     );
     if (!title) return;
     return {
@@ -209,33 +247,57 @@
       key: readKey(page, identity),
       title: title.slice(0, 300),
       link,
+      permalink: Boolean(permalink),
     };
   }
 
   const navigationParameters = new Set(["filter", "page", "q", "query", "search", "sort", "view"]);
+  const navigationState = "[aria-current]:not([aria-current=false], [aria-current='']), [aria-controls], [rel~=next], [rel~=prev]";
   function isNavigationList(items, page) {
-    if (items.length < 2 || items.some(({ row }) => dataId(row))) return false;
+    if (items.length < 2 || items.some(({ row, permalink }) => permalink || dataId(row))) return false;
     const links = items.map(({ link, row }) => link ?? primaryLink(row, page, true));
-    if (!links.every((link) => link && link.url.origin === page.origin && link.url.pathname === page.pathname
-        && !link.element.closest(selectors.heading))) {
-      return false;
-    }
-    if (links.some(({ element }) => element.matches("[aria-current]:not([aria-current=false])"))) return true;
+    if (!links.every((link) => link && !link.element.closest(selectors.heading))) return false;
+    const linkOnly = items.every(({ row }, index) =>
+      normalizeText(row.textContent) === normalizeText(links[index].element.textContent),
+    );
+    if (linkOnly && items.some(({ row }, index) => row.matches(navigationState)
+        || links[index].element.matches(navigationState))) return true;
+    if (!links.every(({ url }) =>
+      url.origin === page.origin && url.pathname === page.pathname,
+    )) return false;
     const queryNames = links.flatMap(({ url }) => [...url.searchParams.keys()]);
     return queryNames.length > 0 && queryNames.every((name) => navigationParameters.has(name));
   }
 
+  function listQualification(items) {
+    if (items.every(({ row }) => dataId(row))) return { automatic: true, reason: "Explicit item IDs" };
+    if (items.every(({ permalink }) => permalink)) return { automatic: true, reason: "Item permalinks" };
+    if (items.every(({ row }) => row.querySelector("input[type=checkbox], [role=checkbox]"))) {
+      return { automatic: true, reason: "Task checkboxes" };
+    }
+    if (items.every(({ row }) => row.querySelector(selectors.rowHeader))) {
+      return { automatic: true, reason: "Table row headers" };
+    }
+    if (items.every(({ kind, row, link, rule }) => kind === "url" && (
+      row.contains(link.element.closest(selectors.heading)) || row.querySelector(`${selectors.heading}, p, [datetime]`)
+      || rule === repeatedCardRule
+    ))) return { automatic: true, reason: "Item links with headings, details, or repeated card structure" };
+    if (items.every(({ rule }) => rule === siblingLinksRule)) {
+      return { automatic: false, reason: "Only sibling links" };
+    }
+    return { automatic: false, reason: "List structure without enough evidence of trackable items" };
+  }
+
   function detectedItems(page) {
-    const candidates = new Map(repeatedCards(page));
-    for (const row of semanticRows()) candidates.set(row, listContainer(row));
+    const candidates = new Map([...repeatedCards(page), ...semanticRows()]);
     const rows = innermostRows(new Set([...candidates.keys()].filter((row) => !isControlRow(row))));
     const groups = new Map();
     for (const row of rows) {
       const item = describeRow(row, page);
       if (!item) continue;
-      const container = candidates.get(row);
+      const { container, rule } = candidates.get(row);
       if (!groups.has(container)) groups.set(container, []);
-      groups.get(container).push(item);
+      groups.get(container).push({ ...item, rule });
     }
     const lists = [...groups].filter(([, items]) => !isNavigationList(items, page));
     const keyCounts = new Map();
@@ -249,6 +311,8 @@
   }
 
   const ignorePrefix = "ignored-list:";
+  const enabledListPrefix = "enabled-list:";
+  const enabledListKey = (key) => enabledListPrefix + key.slice(ignorePrefix.length);
   function pageListPrefix(page) {
     const route = page.pathname + (isHashRoute(page) ? page.hash.split("?")[0] : "");
     return ignorePrefix + JSON.stringify([page.origin, route]) + ":";
@@ -321,6 +385,7 @@
 
   const readKeys = new Set();
   const ignoredLists = new Map();
+  const enabledLists = new Set();
   const ports = new Set();
   let panelState = { entries: [], lists: [] };
   let listContainers = new Map();
@@ -346,10 +411,28 @@
     const page = new URL(location.href);
     const prefix = pageListPrefix(page);
     const detectedLists = detectedItems(page).map(({ container, items }, index) => {
-      const key = prefix + JSON.stringify(listLocator(container));
+      const locator = listLocator(container);
+      const key = prefix + JSON.stringify(locator);
       const name = listLabel(container) || "List " + (index + 1);
       const examples = items.slice(0, listPreviewLimit).map(({ title }) => title);
-      return { container, items, list: { key, name, examples, count: items.length, ignored: ignoredLists.has(key) } };
+      const { automatic, reason } = listQualification(items);
+      const status = ignoredLists.has(key) ? "ignored"
+        : automatic || enabledLists.has(enabledListKey(key)) ? "active" : "candidate";
+      const rules = new Map();
+      const identities = { id: 0, url: 0, text: 0 };
+      for (const { rule, kind } of items) {
+        rules.set(rule, (rules.get(rule) ?? 0) + 1);
+        identities[kind]++;
+      }
+      const detection = {
+        container: { tag: container.localName, role: container.getAttribute("role"), locator },
+        rules: Object.fromEntries(rules),
+        identities,
+        automatic,
+        reason,
+      };
+      const list = { key, name, examples, count: items.length, status, detection };
+      return { container, items, list };
     });
     listContainers = new Map(detectedLists.map(({ container, list }) => [list.key, container]));
     const lists = detectedLists.map(({ list }) => list);
@@ -358,9 +441,9 @@
       if (!key.startsWith(prefix) || present.has(key)) continue;
       // Older ignored-list records stored a single example.
       const examples = label.examples ?? (label.example ? [label.example] : []);
-      lists.push({ key, name: label.name, examples, count: label.count ?? 0, ignored: true });
+      lists.push({ key, name: label.name, examples, count: label.count ?? 0, status: "ignored" });
     }
-    const items = detectedLists.filter(({ list }) => !list.ignored).flatMap(({ items }) =>
+    const items = detectedLists.filter(({ list }) => list.status === "active").flatMap(({ items }) =>
       items.map((item) => ({ ...item, read: readKeys.has(item.key) })),
     );
     updateDimming(items.filter((item) => item.read).map((item) => item.row));
@@ -379,7 +462,7 @@
     attributes: true,
     attributeFilter: [
       "href", "id", ...itemIdAttributes, "role", "hidden", "inert", "class", "style",
-      "aria-label", "aria-labelledby", "aria-hidden", "aria-current",
+      "aria-label", "aria-labelledby", "aria-hidden", "aria-current", "aria-controls", "rel", "datetime", "type", "scope", "itemprop",
     ],
   };
 
@@ -424,10 +507,12 @@
 
   async function saveListStatus(port, message) {
     const list = panelState.lists.find(({ key }) => key === message.key);
-    if (!enabled || !list || typeof message.ignored !== "boolean") return;
-    const { key, name, examples, count } = list;
+    if (!enabled || !list || list.status !== message.status) return;
+    const { key, name, examples, count, status } = list;
     try {
-      if (message.ignored) {
+      if (status === "candidate") {
+        await writePageData(enabledListKey(key), true);
+      } else if (status === "active") {
         const selector = suggestedSelector(listContainers.get(key));
         await writePageData(key, { name, examples, count, selector });
       } else {
@@ -435,7 +520,7 @@
       }
     } catch (error) {
       console.error(error);
-      if (ports.has(port)) sendItems(port, "Could not update ignored lists.");
+      if (ports.has(port)) sendItems(port, "Could not update this list.");
     }
   }
 
@@ -474,7 +559,7 @@
     port.onDisconnect.addListener(() => ports.delete(port));
     port.onMessage.addListener((message) => {
       switch (message?.type) {
-        case "set-list-ignored":
+        case "change-list-status":
           void saveListStatus(port, message);
           break;
         case "inspect-list-selector":
@@ -499,6 +584,7 @@
     setEnabled(false);
     readKeys.clear();
     ignoredLists.clear();
+    enabledLists.clear();
     void refreshPageData();
   }
 
@@ -510,6 +596,7 @@
       if (result.error) throw new Error(result.error);
       readKeys.clear();
       ignoredLists.clear();
+      enabledLists.clear();
       if (!result.enabled) {
         setEnabled(false);
         return;
@@ -518,6 +605,7 @@
       for (const [key, value] of Object.entries(result.stored)) {
         if (value === true && key.startsWith(readKeyPrefix)) readKeys.add(key);
         if (key.startsWith(ignorePrefix)) ignoredLists.set(key, value);
+        if (value === true && key.startsWith(enabledListPrefix)) enabledLists.add(key);
       }
       setEnabled(true);
       scheduleScan();

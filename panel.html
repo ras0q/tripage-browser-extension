@@ -17,9 +17,14 @@
   <p id="status" role="status">Checking this page…</p>
   <details id="manage-lists" hidden>
     <summary>Manage lists</summary>
+    <p id="diagnostic-status" role="status"></p>
     <section aria-labelledby="detected-lists-heading">
       <h2 id="detected-lists-heading">Detected lists</h2>
       <ul id="detected-lists"></ul>
+    </section>
+    <section id="candidate-lists-section" aria-labelledby="candidate-lists-heading" hidden>
+      <h2 id="candidate-lists-heading">Suggested lists</h2>
+      <ul id="candidate-lists"></ul>
     </section>
     <section id="ignored-lists-section" aria-labelledby="ignored-lists-heading" hidden>
       <h2 id="ignored-lists-heading">Ignored lists</h2>
@@ -48,6 +53,7 @@
       </div>
       <div class="list-actions">
         <button class="toggle-list" type="button"></button>
+        <button class="copy-list-diagnostics" type="button" hidden>Copy diagnostics</button>
         <button class="report-list" type="button" hidden>Report rule</button>
       </div>
     </li>

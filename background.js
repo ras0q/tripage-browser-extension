@@ -124,7 +124,7 @@ chrome.permissions.onRemoved.addListener(() => handleRevocation().catch(console.
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  const keys = Object.keys(changes).filter((key) => key.startsWith("read:") || key.startsWith("ignored-list:"));
+  const keys = Object.keys(changes).filter((key) => /^(read|ignored-list|enabled-list):/.test(key));
   if (keys.length) {
     notifyPages("page-data-changed", (url) => url && keys.some((key) => belongsToPage(key, url.origin)))
       .catch(console.error);

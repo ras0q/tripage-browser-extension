@@ -95,6 +95,13 @@ test("a page cannot delete data from another origin", async () => {
   assert.deepEqual(await send(a, { type: "set-page-data", key: readKey(a), value: true }), { enabled: true });
 });
 
+test("manually enabled lists are stored and read only within their origin", async () => {
+  const key = "enabled-list:" + JSON.stringify([a, "/tasks"]) + ':[{"id":"tasks"}]';
+  assert.deepEqual(await send(a, { type: "set-page-data", key, value: true }), { enabled: true });
+  assert.equal((await send(a, { type: "get-page-data" })).stored[key], true);
+  assert.equal((await send(b, { type: "get-page-data" })).stored[key], undefined);
+});
+
 test("permission removal stops the revoked page and preserves its saved state", async () => {
   grants = [patternB, "https://*/*"];
   tabs = [{ id: 1 }, { id: 2, url: b }];

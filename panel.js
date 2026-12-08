@@ -12,15 +12,15 @@ let view = { phase: "loading" };
 
 function show(nextView = view) {
   view = nextView;
-  renderPanel({ ...view, currentSite: site, changingSite }, { setItemRead, setListIgnored, reportList });
+  renderPanel({ ...view, currentSite: site, changingSite }, { setItemRead, changeListStatus, reportList });
 }
 
 function setItemRead(key, read) {
   session?.port.postMessage({ type: "set-read", key, read });
 }
 
-function setListIgnored(key, ignored) {
-  session?.port.postMessage({ type: "set-list-ignored", key, ignored });
+function changeListStatus(key, status) {
+  session?.port.postMessage({ type: "change-list-status", key, status });
 }
 
 function reportList(key) {
