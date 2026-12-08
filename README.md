@@ -24,6 +24,24 @@ Open **Manage lists** in the side panel. Each list shows up to three item titles
 
 Ignored lists are saved in the current Chrome profile for the page route. Query changes such as filters and pagination keep the same setting. Lists without a stable HTML ID are matched by their position in the page structure, so a site layout change can require ignoring the list again.
 
+## Request a site-wide ignore rule
+
+1. Ignore the misdetected list, then click **Report rule** under **Ignored lists**.
+2. Review or edit the suggested CSS selector. TriPage shows how many elements it matches and whether it covers the ignored list on the current page.
+3. Add a public example URL if useful, then click **Open GitHub draft**. On GitHub, describe what to exclude and what should still be detected before submitting the issue.
+
+The draft includes the hostname, selector, and optional URL you enter. Keep private links and data out of public issues.
+
+Reviewed rules go in [`rules/hosts.json`](rules/hosts.json) and ship with the extension. An `ignore` rule applies to the exact hostname and skips matching elements and their descendants during list detection. Use a selector specific to the unwanted UI and check that it preserves the real list on the example page and another page on the same host.
+
+```json
+{
+  "example.com": {
+    "ignore": ["[data-testid='status-navigation']"]
+  }
+}
+```
+
 ## Detection and permissions
 
 - The extension detects standard lists, table rows, and elements marked up as list items. It can also detect repeated cards when each has a distinct link or item ID.

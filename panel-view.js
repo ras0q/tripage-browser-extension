@@ -45,7 +45,7 @@ function itemRow(entry, onToggle) {
   return row;
 }
 
-function renderListControls(lists, onToggleList) {
+function renderListControls(lists, { setListIgnored, reportList }) {
   manageLists.hidden = lists.length === 0;
   const active = [];
   const ignored = [];
@@ -53,7 +53,7 @@ function renderListControls(lists, onToggleList) {
   let focusedButton;
   for (const list of lists) {
     const row = listTemplate.content.firstElementChild.cloneNode(true);
-    const button = row.querySelector("button");
+    const button = row.querySelector(".toggle-list");
     const action = list.ignored ? "Restore" : "Ignore";
     row.querySelector(".list-name").textContent = list.name + (list.count ? " (" + list.count + ")" : "");
     const examples = list.examples.map((title) => {
@@ -69,7 +69,13 @@ function renderListControls(lists, onToggleList) {
     button.dataset.list = list.key;
     button.textContent = action;
     button.setAttribute("aria-label", action + " " + list.name);
-    button.addEventListener("click", () => onToggleList(list.key, !list.ignored));
+    button.addEventListener("click", () => setListIgnored(list.key, !list.ignored));
+    if (list.ignored) {
+      const report = row.querySelector(".report-list");
+      report.hidden = false;
+      report.setAttribute("aria-label", "Report rule for " + list.name);
+      report.addEventListener("click", () => reportList(list.key));
+    }
     if (list.key === focusedKey) focusedButton = button;
     (list.ignored ? ignored : active).push(row);
   }
@@ -89,7 +95,7 @@ export function renderPanel({ currentSite, phase, entries = [], lists = [], erro
   items.hidden = !ready;
   const message = phase === "ready" && lists.length ? "All detected lists are ignored." : messages[phase];
   status.textContent = error ?? (ready ? "" : message);
-  renderListControls(phase === "ready" ? lists : [], actions.setListIgnored);
+  renderListControls(phase === "ready" ? lists : [], actions);
   if (!ready) return;
 
   const focusedKey = document.activeElement?.dataset.item;

@@ -23,6 +23,21 @@
   const cardRules = { minSiblings: 2, maxSiblings: 150, maxAncestorDepth: 4 };
   const normalizeText = (text) => text.replace(/\s+/g, " ").trim();
   const dataId = (row) => itemIdAttributes.map((name) => row.getAttribute(name)).find(Boolean);
+  let ignoredSelector = selectors.ignored;
+
+  async function loadIgnoredSelector() {
+    const response = await chrome.runtime.sendMessage({ type: "get-host-rules" });
+    if (response.error) throw new Error(response.error);
+    for (const selector of response.ignore) {
+      // Parse each rule independently so a malformed selector is identified in the console.
+      try {
+        document.documentElement.matches(selector);
+      } catch (error) {
+        throw new Error("Invalid packaged selector: " + selector, { cause: error });
+      }
+    }
+    ignoredSelector = [selectors.ignored, ...response.ignore].join(", ");
+  }
 
   function itemUrl(link, page, allowCurrent = false) {
     let url;
@@ -44,7 +59,7 @@
 
   function primaryLink(row, page, allowCurrent = false) {
     const links = row.matches(selectors.link) ? [row] : [...row.querySelectorAll(selectors.link)].filter(
-      (link) => !link.closest(selectors.ignored) && !link.getAttribute("href").startsWith("#"),
+      (link) => !link.closest(ignoredSelector) && !link.getAttribute("href").startsWith("#"),
     );
     const candidates = links
       .map((element) => ({ element, url: itemUrl(element, page, allowCurrent) }))
@@ -56,7 +71,7 @@
   }
 
   function isVisibleRow(row) {
-    return !row.closest(selectors.ignored)
+    return !row.closest(ignoredSelector)
       && row.getClientRects().length > 0
       && getComputedStyle(row).visibility === "visible";
   }
@@ -96,10 +111,12 @@
     }
 
     for (const card of document.querySelectorAll(selectors.itemId)) {
-      if (card.matches(selectors.card) && !card.closest(selectors.row)) addCandidate(card);
+      if (card.matches(selectors.card) && !card.closest(selectors.row) && !card.closest(ignoredSelector)) {
+        addCandidate(card);
+      }
     }
     for (const link of document.querySelectorAll(selectors.link)) {
-      if (link.closest(selectors.row) || link.closest(selectors.ignored) || !itemUrl(link, page)) continue;
+      if (link.closest(selectors.row) || link.closest(ignoredSelector) || !itemUrl(link, page)) continue;
       addCandidate(link);
       let ancestor = link.parentElement;
       for (let depth = 0; ancestor?.parentElement && depth < cardRules.maxAncestorDepth; depth++) {
@@ -119,11 +136,12 @@
   function repeatedCards(page) {
     const rows = [];
     for (const [parent, candidates] of cardCandidates(page)) {
-      const siblings = [...parent.children];
+      const siblings = [...parent.children].filter((sibling) => !sibling.closest(ignoredSelector));
       for (const card of candidates) {
         const group = siblings.filter((sibling) => matchesCardShape(card, sibling));
         if (group.length < cardRules.minSiblings || !group.every((sibling) => candidates.has(sibling))) continue;
-        if (!group.every((sibling) => isVisibleRow(sibling) && !sibling.querySelector(selectors.row))) continue;
+        if (!group.every((sibling) => isVisibleRow(sibling)
+            && ![...sibling.querySelectorAll(selectors.row)].some((row) => !row.closest(ignoredSelector)))) continue;
 
         // Distinct identities keep repeated layout blocks from being treated as items.
         const identities = group.map((sibling) => {
@@ -260,6 +278,31 @@
     return path;
   }
 
+  const selectorAttributes = ["data-testid", "data-test", "data-qa", "data-component", "id"];
+
+  function namedSelectors(element) {
+    if (!element) return [];
+    return selectorAttributes.flatMap((attribute) => {
+      const value = element.getAttribute(attribute);
+      if (!value || !/^[a-z][a-z0-9_-]{1,79}$/i.test(value) || /^react[-_]|\d{4,}/i.test(value)) return [];
+      return attribute === "id"
+        ? ["#" + CSS.escape(value)]
+        : [element.localName + `[${attribute}="${CSS.escape(value)}"]`];
+    });
+  }
+
+  function suggestedSelector(container) {
+    if (!container?.isConnected || container === document.body || container === document.documentElement) return "";
+    const named = namedSelectors(container);
+    const scoped = namedSelectors(container.parentElement).flatMap((parent) =>
+      [...named, CSS.escape(container.localName)].map((child) => parent + " > " + child),
+    );
+    return [...named, ...scoped].find((selector) => {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === container;
+    }) ?? "";
+  }
+
   const readClass = "list-read-marker-reviewed";
   const stylesheet = new CSSStyleSheet();
   stylesheet.replaceSync(`.${readClass} { filter: grayscale(1) opacity(.62) !important; }`);
@@ -281,6 +324,7 @@
   const ignoredLists = new Map();
   const ports = new Set();
   let panelState = { entries: [], lists: [] };
+  let listContainers = new Map();
   let lastSnapshot;
   let enabled = false;
   let scanTimer;
@@ -306,8 +350,9 @@
       const key = prefix + JSON.stringify(listLocator(container));
       const name = listLabel(container) || "List " + (index + 1);
       const examples = items.slice(0, listPreviewLimit).map(({ title }) => title);
-      return { items, list: { key, name, examples, count: items.length, ignored: ignoredLists.has(key) } };
+      return { container, items, list: { key, name, examples, count: items.length, ignored: ignoredLists.has(key) } };
     });
+    listContainers = new Map(detectedLists.map(({ container, list }) => [list.key, container]));
     const lists = detectedLists.map(({ list }) => list);
     const present = new Set(lists.map(({ key }) => key));
     for (const [key, label] of ignoredLists) {
@@ -344,12 +389,17 @@
     enabled = value;
     if (enabled) {
       if (!document.adoptedStyleSheets.includes(stylesheet)) document.adoptedStyleSheets.push(stylesheet);
-      observer.observe(document.documentElement, observerOptions);
+      // Site rules can match attributes outside the common observer filter.
+      const options = ignoredSelector === selectors.ignored
+        ? observerOptions
+        : { ...observerOptions, attributeFilter: undefined };
+      observer.observe(document.documentElement, options);
       scheduleScan();
       return;
     }
 
     observer.disconnect();
+    listContainers.clear();
     clearTimeout(scanTimer);
     scanTimer = undefined;
     updateDimming([]);
@@ -359,7 +409,7 @@
   }
 
   async function saveReadStatus(port, message) {
-    if (message?.type !== "set-read" || typeof message.read !== "boolean") return;
+    if (typeof message.read !== "boolean") return;
     const { key, read } = message;
     if (!enabled || !panelState.entries.some((entry) => entry.key === key)) {
       sendItems(port);
@@ -379,11 +429,44 @@
     if (!enabled || !list || typeof message.ignored !== "boolean") return;
     const { key, name, examples, count } = list;
     try {
-      if (message.ignored) await chrome.storage.local.set({ [key]: { name, examples, count } });
-      else await chrome.storage.local.remove(key);
+      if (message.ignored) {
+        const selector = suggestedSelector(listContainers.get(key));
+        await chrome.storage.local.set({ [key]: { name, examples, count, selector } });
+      } else {
+        await chrome.storage.local.remove(key);
+      }
     } catch (error) {
       console.error(error);
       if (ports.has(port)) sendItems(port, "Could not update ignored lists.");
+    }
+  }
+
+  function inspectListSelector(port, { key, requestId, selector }) {
+    const reply = (result) => port.postMessage({ type: "list-selector-result", key, requestId, ...result });
+    const saved = ignoredLists.get(key);
+    if (!enabled || !saved || !panelState.lists.some((list) => list.key === key)) {
+      reply({ error: "This list is no longer ignored on this page." });
+      return;
+    }
+
+    const container = listContainers.get(key);
+    const present = Boolean(container?.isConnected);
+    const candidate = selector ?? (suggestedSelector(container) || saved.selector || "");
+    if (!candidate) {
+      reply({ selector: "", error: "Enter a CSS selector for the ignored list." });
+      return;
+    }
+
+    try {
+      const matches = [...document.querySelectorAll(candidate)];
+      reply({
+        selector: candidate,
+        count: matches.length,
+        coversList: present ? matches.some((element) => element.contains(container)) : null,
+      });
+    } catch (error) {
+      if (error.name !== "SyntaxError") throw error;
+      reply({ selector: candidate, error: "Enter a valid CSS selector." });
     }
   }
 
@@ -392,8 +475,17 @@
     ports.add(port);
     port.onDisconnect.addListener(() => ports.delete(port));
     port.onMessage.addListener((message) => {
-      if (message?.type === "set-list-ignored") void saveListStatus(port, message);
-      else void saveReadStatus(port, message);
+      switch (message?.type) {
+        case "set-list-ignored":
+          void saveListStatus(port, message);
+          break;
+        case "inspect-list-selector":
+          inspectListSelector(port, message);
+          break;
+        case "set-read":
+          void saveReadStatus(port, message);
+          break;
+      }
     });
     if (lastSnapshot !== undefined) sendItems(port);
   }
@@ -428,7 +520,7 @@
     chrome.storage.onChanged.addListener(onStorageChange);
     for (const event of navigationEvents) window.addEventListener(event, scheduleScan);
     try {
-      const stored = await chrome.storage.local.get(null);
+      const [stored] = await Promise.all([chrome.storage.local.get(null), loadIgnoredSelector()]);
       for (const [key, value] of Object.entries(stored)) {
         if (value === true && key.startsWith(readKeyPrefix)) readKeys.add(key);
         if (key.startsWith(ignorePrefix)) ignoredLists.set(key, value);
@@ -437,7 +529,7 @@
       for (const changes of pendingChanges) applyStorageChanges(changes);
       pendingChanges = null;
     } catch (error) {
-      for (const port of ports) sendItems(port, "Could not load the read status. Reload this page.");
+      for (const port of ports) sendItems(port, "Could not load saved status or site rules. Reload this page.");
       chrome.runtime.onConnect.removeListener(connectPanel);
       chrome.storage.onChanged.removeListener(onStorageChange);
       for (const event of navigationEvents) window.removeEventListener(event, scheduleScan);

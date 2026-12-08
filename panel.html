@@ -46,8 +46,27 @@
         <ul class="list-examples" aria-label="Item preview"></ul>
         <p class="list-more" hidden></p>
       </div>
-      <button type="button"></button>
+      <div class="list-actions">
+        <button class="toggle-list" type="button"></button>
+        <button class="report-list" type="button" hidden>Report rule</button>
+      </div>
     </li>
   </template>
+  <dialog id="rule-report" aria-labelledby="rule-report-title">
+    <form id="rule-report-form">
+      <h2 id="rule-report-title">Report a site rule</h2>
+      <p id="rule-report-host"></p>
+      <label for="rule-selector">CSS selector</label>
+      <input id="rule-selector" type="text" spellcheck="false" required autofocus aria-describedby="rule-match-status">
+      <p id="rule-match-status" role="status"></p>
+      <label for="rule-example-url">Public example URL (optional)</label>
+      <input id="rule-example-url" type="url" pattern="https?://.+" spellcheck="false">
+      <p>Review these details before opening the public GitHub issue form.</p>
+      <div class="report-actions">
+        <button id="cancel-rule-report" type="button">Cancel</button>
+        <button id="open-rule-issue" type="submit" disabled>Open GitHub draft</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

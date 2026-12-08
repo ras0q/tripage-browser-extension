@@ -1,5 +1,42 @@
 import { enabledSitePrefix, markerFiles, registerMarker, siteConfiguration } from "./site-scripts.js";
 
+let hostRules;
+
+async function loadHostRules() {
+  const response = await fetch(chrome.runtime.getURL("rules/hosts.json"));
+  if (!response.ok) throw new Error("Could not read packaged host rules: " + response.status);
+  const rules = await response.json();
+  if (!rules || Array.isArray(rules) || typeof rules !== "object") {
+    throw new Error("Packaged host rules must be an object keyed by hostname.");
+  }
+  return rules;
+}
+
+async function selectorsForHost(hostname) {
+  const rules = await (hostRules ??= loadHostRules());
+  if (!Object.hasOwn(rules, hostname)) return [];
+  const ignore = rules[hostname]?.ignore;
+  if (!Array.isArray(ignore) || !ignore.every((selector) => typeof selector === "string" && selector.trim())) {
+    throw new Error("Invalid ignore selectors for " + hostname);
+  }
+  return ignore;
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "get-host-rules" || sender.id !== chrome.runtime.id || !sender.tab || !sender.url) return;
+  const url = new URL(sender.url);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+
+  selectorsForHost(url.hostname).then(
+    (ignore) => sendResponse({ ignore }),
+    (error) => {
+      console.error(error);
+      sendResponse({ error: "Could not load packaged site rules." });
+    },
+  );
+  return true;
+});
+
 function reportFailures(results) {
   for (const result of results) {
     if (result.status === "rejected") console.error(result.reason);

@@ -1,4 +1,5 @@
 import { onSiteToggle, renderPanel } from "./panel-view.js";
+import { closeRuleReport, openRuleReport, receiveSelectorResult } from "./rule-report.js";
 import { markerFiles, registerMarker, siteConfiguration } from "./site-scripts.js";
 const connectionName = "list-read-panel";
 let site;
@@ -10,7 +11,7 @@ let view = { phase: "loading" };
 
 function show(nextView = view) {
   view = nextView;
-  renderPanel({ ...view, currentSite: site, changingSite }, { setItemRead, setListIgnored });
+  renderPanel({ ...view, currentSite: site, changingSite }, { setItemRead, setListIgnored, reportList });
 }
 
 function setItemRead(key, read) {
@@ -21,9 +22,14 @@ function setListIgnored(key, ignored) {
   session?.port.postMessage({ type: "set-list-ignored", key, ignored });
 }
 
+function reportList(key) {
+  if (session && site?.enabled) openRuleReport({ key, hostname: site.hostname, port: session.port });
+}
+
 function disconnect() {
   const previous = session;
   session = undefined;
+  closeRuleReport();
   previous?.port.disconnect();
 }
 
@@ -33,14 +39,18 @@ function connect(tabId) {
   session = activeSession;
 
   port.onMessage.addListener((message) => {
-    if (session === activeSession && message.type === "items") {
+    if (session !== activeSession) return;
+    if (message.type === "items") {
       show({ phase: "ready", entries: message.entries, lists: message.lists, error: message.error });
+    } else if (message.type === "list-selector-result") {
+      receiveSelectorResult(message);
     }
   });
   port.onDisconnect.addListener(() => {
     const connectionFailed = Boolean(chrome.runtime.lastError);
     if (session !== activeSession) return;
     session = undefined;
+    closeRuleReport();
     show({ phase: connectionFailed ? "disconnected" : "loading" });
   });
 }
