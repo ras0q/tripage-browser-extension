@@ -1,15 +1,9 @@
 name: Release TriPage
 
-on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Release tag matching the manifest version (for example, v0.3.2)
-        required: true
-        type: string
+on: workflow_dispatch
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -17,38 +11,65 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
+      id-token: write
+      attestations: write
 
     steps:
-      - name: Check out release source
+      - name: Check out source and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Package extension
+      - name: Verify version and package the latest tag
+        id: package
         run: |
+          tag=$(git for-each-ref --count=1 --sort=-version:refname \
+            --format='%(refname:strip=2)' 'refs/tags/v[0-9]*')
           version=$(jq -er '.version | strings' manifest.json)
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
-            echo "Release tag must match manifest.json (v$version)." >&2
+          if [[ "$tag" != "v$version" ]]; then
+            echo "Latest version tag ${tag:-<none>} must match manifest.json (v$version)." >&2
+            exit 1
+          fi
+
+          commit=$(git rev-parse "refs/tags/$tag^{commit}")
+          tagged_version=$(git show "$commit:manifest.json" | jq -er '.version | strings')
+          if [[ "$tagged_version" != "$version" ]]; then
+            echo "The manifest at $tag reports v$tagged_version, expected v$version." >&2
             exit 1
           fi
           git archive --format=zip --prefix=list-read-marker/ --output=tripage.zip \
-            "$GITHUB_SHA" -- . ':(exclude).github'
+            "$commit" -- . ':(exclude).github'
           unzip -t tripage.zip
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Publish release with ZIP
+      - name: Check for an existing release and verify its ZIP
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.package.outputs.tag }}
         run: |
-          matching_ref=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" \
-            --jq '.[] | select(.ref == ("refs/tags/" + env.RELEASE_TAG)) | .ref')
-          if [[ -n "$matching_ref" ]]; then
-            tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
-            if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-              echo "Release tag $RELEASE_TAG already points to a different commit." >&2
-              exit 1
-            fi
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.RELEASE_TAG) | .id')
+          if [[ -n "$existing" ]]; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern tripage.zip --output "$RUNNER_TEMP/released-tripage.zip"
+            cmp tripage.zip "$RUNNER_TEMP/released-tripage.zip"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Attest the ZIP build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: tripage.zip
+
+      - name: Publish release with ZIP
+        if: steps.release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.package.outputs.tag }}
+        run: |
           gh release create "$RELEASE_TAG" tripage.zip --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "TriPage $RELEASE_TAG" --generate-notes
+            --verify-tag --title "TriPage $RELEASE_TAG" --generate-notes
