@@ -1,12 +1,13 @@
 import { onSiteToggle, renderPanel } from "./panel-view.js";
 import { closeRuleReport, openRuleReport, receiveSelectorResult } from "./rule-report.js";
-import { markerFiles, registerMarker, siteConfiguration } from "./site-scripts.js";
+import { grantedSitePatterns, markerFiles, pageUrl, sitePatternFor } from "./site-scripts.js";
 const connectionName = "list-read-panel";
 let site;
 let session;
 let windowId;
 let refreshVersion = 0;
 let changingSite = false;
+let activeTabId;
 let view = { phase: "loading" };
 
 function show(nextView = view) {
@@ -23,7 +24,7 @@ function setListIgnored(key, ignored) {
 }
 
 function reportList(key) {
-  if (session && site?.enabled) openRuleReport({ key, hostname: site.hostname, port: session.port });
+  if (session && site) openRuleReport({ key, hostname: site.hostname, port: session.port });
 }
 
 function disconnect() {
@@ -55,66 +56,31 @@ function connect(tabId) {
   });
 }
 
-async function siteForTab(tab) {
-  const url = tab?.url && new URL(tab.url);
-  if (!url || !["http:", "https:"].includes(url.protocol) || url.hostname === "chromewebstore.google.com") return;
-
-  const configuration = siteConfiguration(`${url.protocol}//${url.hostname}/*`);
-  const { setting, permission } = configuration;
-  const [settings, granted] = await Promise.all([
-    chrome.storage.local.get(setting),
-    chrome.permissions.contains(permission),
-  ]);
-
-  return {
-    tabId: tab.id,
-    hostname: url.hostname,
-    enabled: settings[setting] === true && granted,
-    ...configuration,
-  };
-}
-
-async function refresh({ inject = false } = {}) {
+async function refresh() {
   // Only the latest tab lookup can replace the current view.
   const version = ++refreshVersion;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const nextSite = await siteForTab(tab);
+  const url = pageUrl(tab?.url);
+  const pattern = url && sitePatternFor(url, await grantedSitePatterns());
   if (version !== refreshVersion) return;
 
   windowId = tab?.windowId;
-  site = nextSite;
-  if (!site?.enabled) {
+  activeTabId = tab?.id;
+  site = pattern ? { hostname: url.hostname, pattern } : undefined;
+  if (!site) {
     disconnect();
-    show({ phase: site ? "disabled" : "unsupported" });
+    show({ phase: activeTabId === undefined || (tab.url && !url) ? "unsupported" : "needsAccess" });
     return;
   }
-  if (!inject && session?.tabId === site.tabId) {
+  if (session?.tabId === activeTabId) {
     show();
     return;
   }
 
-  const { tabId } = site;
   disconnect();
   show({ phase: "loading" });
-  if (inject) {
-    await chrome.scripting.executeScript({ target: { tabId }, files: markerFiles });
-    if (version !== refreshVersion) return;
-  }
-  connect(tabId);
-}
-
-async function enableSite(site) {
-  if (!await chrome.permissions.request(site.permission)) return false;
-  await registerMarker(site);
-  await chrome.storage.local.set({ [site.setting]: true });
-  return true;
-}
-
-async function disableSite({ permission, setting, scriptId }) {
-  await chrome.storage.local.remove(setting);
-  const scripts = await chrome.scripting.getRegisteredContentScripts({ ids: [scriptId] });
-  if (scripts.length) await chrome.scripting.unregisterContentScripts({ ids: [scriptId] });
-  await chrome.permissions.remove(permission);
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: markerFiles });
+  if (version === refreshVersion) connect(tab.id);
 }
 
 function reportError(error) {
@@ -122,30 +88,25 @@ function reportError(error) {
   show({ phase: "failed" });
 }
 
-async function toggleSite() {
+async function disableSite() {
   if (!site || changingSite) return;
-  const target = site;
+  const tabId = activeTabId;
   changingSite = true;
   show();
   try {
-    if (target.enabled) {
-      await disableSite(target);
-      await refresh();
-    } else if (await enableSite(target)) {
-      await refresh({ inject: true });
-    } else if (site === target) {
-      show({ phase: "permissionDenied" });
-    }
+    const removed = await chrome.permissions.remove({ origins: [site.pattern] });
+    if (!removed) throw new Error("Chrome did not remove the site permission.");
+    await refresh();
   } catch (error) {
-    await refresh().catch(console.error);
-    reportError(error);
+    console.error(error);
+    if (activeTabId === tabId) show({ phase: "failed" });
   } finally {
     changingSite = false;
     show();
   }
 }
 
-onSiteToggle(toggleSite);
+onSiteToggle(disableSite);
 chrome.tabs.onActivated.addListener((tab) => {
   if (windowId !== undefined && tab.windowId !== windowId) return;
   disconnect();
@@ -154,8 +115,10 @@ chrome.tabs.onActivated.addListener((tab) => {
   refresh().catch(reportError);
 });
 chrome.tabs.onUpdated.addListener((tabId, change) => {
-  if (tabId === site?.tabId && (change.url || change.status === "complete")) {
+  if (tabId === activeTabId && (change.url || change.status === "complete")) {
     refresh().catch(reportError);
   }
 });
-refresh({ inject: true }).catch(reportError);
+chrome.permissions.onAdded.addListener(() => { refresh().catch(reportError); });
+chrome.permissions.onRemoved.addListener(() => { refresh().catch(reportError); });
+refresh().catch(reportError);

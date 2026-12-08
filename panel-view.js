@@ -11,11 +11,10 @@ const ignoredSection = document.querySelector("#ignored-lists-section");
 
 const messages = {
   unsupported: "Open a web page to track its items.",
-  disabled: "Enable to see the list items on this page.",
+  needsAccess: "Click TriPage in the Chrome toolbar to request access to this site.",
   loading: "Looking for lists…",
   disconnected: "Reload this page or reopen the side panel from the Extensions menu.",
   failed: "Could not apply the settings. Reload this page and try again.",
-  permissionDenied: "Allow access to this site to enable the extension.",
   ready: "No lists detected on this page.",
 };
 
@@ -89,7 +88,7 @@ export function renderPanel({ currentSite, phase, entries = [], lists = [], erro
   site.textContent = currentSite?.hostname ?? "";
   siteButton.hidden = !currentSite;
   siteButton.disabled = changingSite;
-  siteButton.textContent = currentSite?.enabled ? "Disable on this site" : "Enable on this site";
+  siteButton.textContent = "Disable on this site";
 
   const ready = phase === "ready" && entries.length > 0;
   items.hidden = !ready;

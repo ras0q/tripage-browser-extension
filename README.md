@@ -4,6 +4,8 @@ Mark items as read or unread from Chrome's side panel. Read items appear dimmed 
 
 ## Install
 
+TriPage requires Chrome 116 or later.
+
 1. Extract the ZIP.
 2. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
 3. Click **Load unpacked** and select the extracted `list-read-marker` folder.
@@ -12,11 +14,11 @@ To update and keep your read status, overwrite the files in the folder Chrome al
 
 ## Use
 
-1. Open the target site and select **TriPage** from Chrome's Extensions menu to open the side panel.
-2. Click **Enable on this site** and allow access when Chrome prompts you.
+1. Open the target site and click **TriPage** in the Chrome toolbar. If the icon is not pinned, select **TriPage** from Chrome's Extensions menu.
+2. Approve Chrome's site permission prompt the first time you use TriPage on that site.
 3. Check an item under **Unread** to mark it as read and dim its row. Uncheck it under **Read** to mark it as unread.
 
-The side panel shows items from the active tab. Read status is saved in your current Chrome profile, and new items start unread. On enabled sites, TriPage dims read items automatically, including when the side panel is closed. Click **Disable on this site** to restore the original appearance. Re-enabling the site restores your saved read status.
+The side panel shows items from the active tab. Read status is saved in your current Chrome profile, and new items start unread. On enabled sites, TriPage dims read items automatically, including when the side panel is closed. Click **Disable on this site**, or remove site access in Chrome, to stop list detection and restore the original appearance. Re-enabling the site restores your saved read status.
 
 ## Ignore a list
 
@@ -47,4 +49,4 @@ Reviewed rules go in [`rules/hosts.json`](rules/hosts.json) and ship with the ex
 - The extension detects standard lists, table rows, and elements marked up as list items. It can also detect repeated cards when each has a distinct link or item ID.
 - The extension skips navigation, toolbars, control-only rows, and groups of links that appear to filter the current page.
 - The extension uses item IDs, links, or text to recognize items. For items identified by text alone, editing the text can make the item appear unread. Items with identical text and no distinct ID or link are omitted.
-- The extension uses tab URLs to follow the active tab. It reads and changes page content only on sites you enable.
+- TriPage uses temporary access to read the active tab URL when you click its toolbar icon. It reads page content and applies automatic dimming on sites you grant access to. The background worker keeps stored state separated by origin (scheme, hostname, and port).

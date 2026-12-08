@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "TriPage",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Dim read items on the page and manage read status in Chrome's side panel.",
   "minimum_chrome_version": "116",
-  "permissions": ["tabs", "scripting", "storage", "sidePanel"],
+  "permissions": ["activeTab", "scripting", "storage", "sidePanel"],
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js",
@@ -14,6 +14,6 @@
     "default_path": "panel.html"
   },
   "action": {
-    "default_title": "Open the read status panel"
+    "default_title": "Open TriPage"
   }
 }

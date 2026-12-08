@@ -25,10 +25,10 @@
   const dataId = (row) => itemIdAttributes.map((name) => row.getAttribute(name)).find(Boolean);
   let ignoredSelector = selectors.ignored;
 
-  async function loadIgnoredSelector() {
-    const response = await chrome.runtime.sendMessage({ type: "get-host-rules" });
-    if (response.error) throw new Error(response.error);
-    for (const selector of response.ignore) {
+  function setIgnoredSelectors(ignore) {
+    const next = [selectors.ignored, ...ignore].join(", ");
+    if (next === ignoredSelector) return;
+    for (const selector of ignore) {
       // Parse each rule independently so a malformed selector is identified in the console.
       try {
         document.documentElement.matches(selector);
@@ -36,7 +36,7 @@
         throw new Error("Invalid packaged selector: " + selector, { cause: error });
       }
     }
-    ignoredSelector = [selectors.ignored, ...response.ignore].join(", ");
+    ignoredSelector = next;
   }
 
   function itemUrl(link, page, allowCurrent = false) {
@@ -319,7 +319,6 @@
     dimmed = next;
   }
 
-  const setting = `enabled:${location.protocol}//${location.hostname}/*`;
   const readKeys = new Set();
   const ignoredLists = new Map();
   const ports = new Set();
@@ -416,8 +415,7 @@
       return;
     }
     try {
-      if (read) await chrome.storage.local.set({ [key]: true });
-      else await chrome.storage.local.remove(key);
+      await writePageData(key, read ? true : null);
     } catch (error) {
       console.error(error);
       if (ports.has(port)) sendItems(port, "Could not save the read status.");
@@ -431,9 +429,9 @@
     try {
       if (message.ignored) {
         const selector = suggestedSelector(listContainers.get(key));
-        await chrome.storage.local.set({ [key]: { name, examples, count, selector } });
+        await writePageData(key, { name, examples, count, selector });
       } else {
-        await chrome.storage.local.remove(key);
+        await writePageData(key, null);
       }
     } catch (error) {
       console.error(error);
@@ -490,53 +488,65 @@
     if (lastSnapshot !== undefined) sendItems(port);
   }
 
-  function applyStorageChanges(changes) {
-    if (Object.hasOwn(changes, setting)) setEnabled(changes[setting].newValue === true);
-    for (const [key, { newValue }] of Object.entries(changes)) {
-      if (key.startsWith(ignorePrefix)) {
-        if (newValue) ignoredLists.set(key, newValue);
-        else ignoredLists.delete(key);
-        scheduleScan();
-        continue;
-      }
-      if (!key.startsWith(readKeyPrefix)) continue;
-      if (newValue === true) readKeys.add(key);
-      else readKeys.delete(key);
-      scheduleScan();
-    }
+  async function writePageData(key, value) {
+    const result = await chrome.runtime.sendMessage({ type: "set-page-data", key, value });
+    if (result.error) throw new Error(result.error);
+    if (!result.enabled) setEnabled(false);
   }
 
-  const navigationEvents = ["hashchange", "popstate", "pageshow"];
-  async function start() {
-    // Subscribe before the initial read so a concurrent change from another tab is replayed.
-    let pendingChanges = [];
-    function onStorageChange(changes, area) {
-      if (area !== "local") return;
-      if (pendingChanges) pendingChanges.push(changes);
-      else applyStorageChanges(changes);
-    }
+  let refreshVersion = 0;
+  function resetAccess() {
+    setEnabled(false);
+    readKeys.clear();
+    ignoredLists.clear();
+    void refreshPageData();
+  }
 
-    chrome.runtime.onConnect.addListener(connectPanel);
-    chrome.storage.onChanged.addListener(onStorageChange);
-    for (const event of navigationEvents) window.addEventListener(event, scheduleScan);
+  async function refreshPageData() {
+    const version = ++refreshVersion;
     try {
-      const [stored] = await Promise.all([chrome.storage.local.get(null), loadIgnoredSelector()]);
-      for (const [key, value] of Object.entries(stored)) {
+      const result = await chrome.runtime.sendMessage({ type: "get-page-data" });
+      if (version !== refreshVersion) return;
+      if (result.error) throw new Error(result.error);
+      readKeys.clear();
+      ignoredLists.clear();
+      if (!result.enabled) {
+        setEnabled(false);
+        return;
+      }
+      setIgnoredSelectors(result.ignore);
+      for (const [key, value] of Object.entries(result.stored)) {
         if (value === true && key.startsWith(readKeyPrefix)) readKeys.add(key);
         if (key.startsWith(ignorePrefix)) ignoredLists.set(key, value);
       }
-      setEnabled(stored[setting] === true);
-      for (const changes of pendingChanges) applyStorageChanges(changes);
-      pendingChanges = null;
+      setEnabled(true);
+      scheduleScan();
     } catch (error) {
+      if (version !== refreshVersion) return;
+      setEnabled(false);
       for (const port of ports) sendItems(port, "Could not load saved status or site rules. Reload this page.");
-      chrome.runtime.onConnect.removeListener(connectPanel);
-      chrome.storage.onChanged.removeListener(onStorageChange);
-      for (const event of navigationEvents) window.removeEventListener(event, scheduleScan);
-      delete globalThis.__listReadMarkerPanel;
       console.error(error);
     }
   }
 
-  void start();
+  chrome.runtime.onConnect.addListener(connectPanel);
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
+    if (sender.id !== chrome.runtime.id || sender.tab) return;
+    if (message?.type === "page-access-changed") {
+      // Pause before checking permission because Chrome may leave injected scripts running.
+      reply(true);
+      resetAccess();
+      return;
+    } else if (message?.type !== "page-data-changed") {
+      return;
+    }
+    reply(true);
+    void refreshPageData();
+  });
+  window.addEventListener("hashchange", scheduleScan);
+  window.addEventListener("popstate", scheduleScan);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) resetAccess();
+  });
+  void refreshPageData();
 })();
