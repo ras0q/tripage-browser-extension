@@ -1,0 +1,54 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, sans-serif;
+  --line: #d9dce1;
+  --muted: #525a65;
+  --surface: #f5f7fa;
+  --accent: #245cad;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --line: #454a51;
+    --muted: #adb5c0;
+    --surface: #282c32;
+    --accent: #a7caff;
+  }
+}
+
+body { margin: 0; color: CanvasText; background: Canvas; }
+header { padding: 16px; border-bottom: 1px solid var(--line); }
+.site { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#site { flex: 1 0 80px; margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+#site:empty, #status:empty { display: none; }
+button {
+  font: inherit;
+  background: var(--surface);
+  color: CanvasText;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#status { margin: 14px 16px; color: var(--muted); }
+#manage-lists { margin: 10px 16px; }
+summary { cursor: pointer; padding: 5px 0; }
+#manage-lists section { margin-top: 12px; }
+.list-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
+.list-row > div { min-width: 0; overflow-wrap: anywhere; }
+.list-row button { flex: none; }
+.list-examples, .list-more { font-size: 12px; color: var(--muted); }
+.list-examples li { border: 0; }
+.list-more { margin: 0; }
+main { padding: 14px 16px; }
+section + section { margin-top: 22px; }
+h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 7px; font-size: 14px; }
+h2 span { color: var(--muted); font-weight: normal; font-variant-numeric: tabular-nums; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { border-top: 1px solid var(--line); }
+label { display: flex; align-items: flex-start; gap: 9px; padding: 8px 0; cursor: pointer; }
+label span { overflow-wrap: anywhere; }
+input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+#read label span { color: var(--muted); }
+.empty { padding: 6px 0; color: var(--muted); }

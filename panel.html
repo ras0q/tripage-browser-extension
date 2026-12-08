@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Read status</title>
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <div class="site">
+      <p id="site"></p>
+      <button id="toggle-site" type="button" hidden></button>
+    </div>
+  </header>
+  <p id="status" role="status">Checking this page…</p>
+  <details id="manage-lists" hidden>
+    <summary>Manage lists</summary>
+    <section aria-labelledby="detected-lists-heading">
+      <h2 id="detected-lists-heading">Detected lists</h2>
+      <ul id="detected-lists"></ul>
+    </section>
+    <section id="ignored-lists-section" aria-labelledby="ignored-lists-heading" hidden>
+      <h2 id="ignored-lists-heading">Ignored lists</h2>
+      <ul id="ignored-lists"></ul>
+    </section>
+  </details>
+  <main id="items" hidden>
+    <section aria-labelledby="unread-heading">
+      <h2 id="unread-heading">Unread <span id="unread-count"></span></h2>
+      <ul id="unread"></ul>
+    </section>
+    <section aria-labelledby="read-heading">
+      <h2 id="read-heading">Read <span id="read-count"></span></h2>
+      <ul id="read"></ul>
+    </section>
+  </main>
+  <template id="item-row">
+    <li><label><input type="checkbox"><span></span></label></li>
+  </template>
+  <template id="list-row">
+    <li class="list-row">
+      <div>
+        <span class="list-name"></span>
+        <ul class="list-examples" aria-label="Item preview"></ul>
+        <p class="list-more" hidden></p>
+      </div>
+      <button type="button"></button>
+    </li>
+  </template>
+</body>
+</html>

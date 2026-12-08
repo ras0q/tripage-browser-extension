@@ -1,0 +1,450 @@
+(() => {
+  if (globalThis.__listReadMarkerPanel) return;
+  globalThis.__listReadMarkerPanel = true;
+
+  const itemIdAttributes = ["data-item-id", "data-id"];
+  const selectors = {
+    row: "ul > li, ol > li, [role=list] > [role=listitem], tbody > tr, [role=row]",
+    tableHeader: "[role=columnheader], th[scope=col]",
+    ignored: [
+      "nav", "body > header", "body > footer", "[role=banner]", "[role=contentinfo]",
+      "[role=navigation]", "[role=menu]", "[role=menubar]", "[role=tablist]", "[role=toolbar]",
+      "[aria-hidden=true]", "[hidden]", "[inert]", "[contenteditable=true]",
+    ].join(", "),
+    link: "a[href]",
+    heading: "h1, h2, h3, h4, h5, h6, [role=heading]",
+    card: "div, article, section",
+    control: [
+      "button", "input", "select", "textarea", "summary", "[role=button]", "[role=tab]",
+      "[role=menuitem]", "[role=menuitemcheckbox]", "[role=menuitemradio]", "[role=radio]",
+    ].join(", "),
+    itemId: itemIdAttributes.map((name) => `[${name}]`).join(", "),
+  };
+  const cardRules = { minSiblings: 2, maxSiblings: 150, maxAncestorDepth: 4 };
+  const normalizeText = (text) => text.replace(/\s+/g, " ").trim();
+  const dataId = (row) => itemIdAttributes.map((name) => row.getAttribute(name)).find(Boolean);
+
+  function itemUrl(link, page, allowCurrent = false) {
+    let url;
+    try {
+      url = new URL(link.href, page);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (!isHashRoute(url)) url.hash = "";
+    if (allowCurrent || url.href !== page.href.split("#")[0]) return url;
+  }
+
+  const linkPreferences = [
+    ({ url }) => /\/-\/merge_requests\/\d+\/?$/.test(url.pathname),
+    ({ element }) => element.closest(selectors.heading),
+    ({ element }) => element.textContent.trim(),
+  ];
+
+  function primaryLink(row, page, allowCurrent = false) {
+    const links = row.matches(selectors.link) ? [row] : [...row.querySelectorAll(selectors.link)].filter(
+      (link) => !link.closest(selectors.ignored) && !link.getAttribute("href").startsWith("#"),
+    );
+    const candidates = links
+      .map((element) => ({ element, url: itemUrl(element, page, allowCurrent) }))
+      .filter(({ url }) => url);
+    for (const prefer of linkPreferences) {
+      const candidate = candidates.find(prefer);
+      if (candidate) return candidate;
+    }
+  }
+
+  function isVisibleRow(row) {
+    return !row.closest(selectors.ignored)
+      && row.getClientRects().length > 0
+      && getComputedStyle(row).visibility === "visible";
+  }
+
+  function isControlRow(row) {
+    if (row.closest(selectors.control)) return true;
+    if (!row.querySelector(selectors.control)) return false;
+
+    // A checkbox or action inside a real item should not exclude the item.
+    const copy = row.cloneNode(true);
+    for (const control of copy.querySelectorAll(selectors.control + ", [aria-hidden=true], [hidden]")) {
+      control.remove();
+    }
+    return !normalizeText(copy.textContent) && !copy.querySelector(selectors.link + "[aria-label]");
+  }
+
+  function listContainer(row) {
+    return row.matches("li, [role=listitem]")
+      ? row.parentElement
+      : row.closest("tbody, table, [role=rowgroup], [role=grid], [role=table]") ?? row.parentElement;
+  }
+
+  function semanticRows() {
+    return [...document.querySelectorAll(selectors.row)].filter((row) =>
+      isVisibleRow(row) && !row.closest("thead") && !row.querySelector(selectors.tableHeader),
+    );
+  }
+
+  function cardCandidates(page) {
+    const groups = new Map();
+    function addCandidate(card) {
+      const parent = card.parentElement;
+      const siblingCount = parent?.children.length ?? 0;
+      if (siblingCount < cardRules.minSiblings || siblingCount > cardRules.maxSiblings) return;
+      if (!groups.has(parent)) groups.set(parent, new Set());
+      groups.get(parent).add(card);
+    }
+
+    for (const card of document.querySelectorAll(selectors.itemId)) {
+      if (card.matches(selectors.card) && !card.closest(selectors.row)) addCandidate(card);
+    }
+    for (const link of document.querySelectorAll(selectors.link)) {
+      if (link.closest(selectors.row) || link.closest(selectors.ignored) || !itemUrl(link, page)) continue;
+      addCandidate(link);
+      let ancestor = link.parentElement;
+      for (let depth = 0; ancestor?.parentElement && depth < cardRules.maxAncestorDepth; depth++) {
+        if (ancestor.matches(selectors.card) && ancestor.classList.length) addCandidate(ancestor);
+        ancestor = ancestor.parentElement;
+      }
+    }
+    return groups;
+  }
+
+  function matchesCardShape(card, sibling) {
+    return sibling.tagName === card.tagName && (
+      card.matches(selectors.link) || [...card.classList].some((name) => sibling.classList.contains(name))
+    );
+  }
+
+  function repeatedCards(page) {
+    const rows = [];
+    for (const [parent, candidates] of cardCandidates(page)) {
+      const siblings = [...parent.children];
+      for (const card of candidates) {
+        const group = siblings.filter((sibling) => matchesCardShape(card, sibling));
+        if (group.length < cardRules.minSiblings || !group.every((sibling) => candidates.has(sibling))) continue;
+        if (!group.every((sibling) => isVisibleRow(sibling) && !sibling.querySelector(selectors.row))) continue;
+
+        // Distinct identities keep repeated layout blocks from being treated as items.
+        const identities = group.map((sibling) => {
+          const id = dataId(sibling);
+          return id ? "id:" + id : primaryLink(sibling, page)?.url.href;
+        });
+        if (identities.every(Boolean) && new Set(identities).size === group.length) {
+          rows.push(...group.map((row) => [row, parent]));
+          break;
+        }
+      }
+    }
+    return rows;
+  }
+
+  function innermostRows(rows) {
+    const containers = new Set();
+    for (const row of rows) {
+      for (let parent = row.parentElement; parent; parent = parent.parentElement) {
+        if (rows.has(parent)) containers.add(parent);
+      }
+    }
+    return [...rows].filter((row) => !containers.has(row)).sort((first, second) =>
+      first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+  }
+
+  function isHashRoute(url) {
+    return /^#!?\//.test(url.hash);
+  }
+
+  function identifyRow(row, link) {
+    const itemId = dataId(row);
+    if (itemId) return { kind: "id", value: itemId };
+    if (link) return { kind: "url", value: link.url.href };
+    if (row.id) return { kind: "id", value: row.id };
+
+    const text = normalizeText(row.textContent);
+    if (text) return { kind: "text", value: text };
+  }
+
+  const readKeyPrefix = "read:";
+  function readKey(page, { kind, value }) {
+    // Keep the persisted tuple format so an extension reload preserves existing markers.
+    const scope = page.pathname + (isHashRoute(page) ? page.hash : page.search);
+    const components = kind === "url"
+      ? [page.origin, kind, value]
+      : [page.origin, kind, scope, value];
+    return readKeyPrefix + JSON.stringify(components);
+  }
+
+  function describeRow(row, page) {
+    const link = primaryLink(row, page);
+    const identity = identifyRow(row, link);
+    if (!identity) return;
+
+    const title = normalizeText(
+      link?.element.textContent.trim() || link?.element.getAttribute("aria-label")
+      || row.getAttribute("aria-label") || row.innerText || row.textContent,
+    );
+    if (!title) return;
+    return {
+      row,
+      kind: identity.kind,
+      key: readKey(page, identity),
+      title: title.slice(0, 300),
+      link,
+    };
+  }
+
+  const navigationParameters = new Set(["filter", "page", "q", "query", "search", "sort", "view"]);
+  function isNavigationList(items, page) {
+    if (items.length < 2 || items.some(({ row }) => dataId(row))) return false;
+    const links = items.map(({ link, row }) => link ?? primaryLink(row, page, true));
+    if (!links.every((link) => link && link.url.origin === page.origin && link.url.pathname === page.pathname
+        && !link.element.closest(selectors.heading))) {
+      return false;
+    }
+    if (links.some(({ element }) => element.matches("[aria-current]:not([aria-current=false])"))) return true;
+    const queryNames = links.flatMap(({ url }) => [...url.searchParams.keys()]);
+    return queryNames.length > 0 && queryNames.every((name) => navigationParameters.has(name));
+  }
+
+  function detectedItems(page) {
+    const candidates = new Map(repeatedCards(page));
+    for (const row of semanticRows()) candidates.set(row, listContainer(row));
+    const rows = innermostRows(new Set([...candidates.keys()].filter((row) => !isControlRow(row))));
+    const groups = new Map();
+    for (const row of rows) {
+      const item = describeRow(row, page);
+      if (!item) continue;
+      const container = candidates.get(row);
+      if (!groups.has(container)) groups.set(container, []);
+      groups.get(container).push(item);
+    }
+    const lists = [...groups].filter(([, items]) => !isNavigationList(items, page));
+    const keyCounts = new Map();
+    for (const [, items] of lists) {
+      for (const { key } of items) keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+    }
+    return lists.map(([container, items]) => ({
+      container,
+      items: items.filter(({ kind, key }) => kind === "url" || keyCounts.get(key) === 1),
+    })).filter(({ items }) => items.length > 0);
+  }
+
+  const ignorePrefix = "ignored-list:";
+  function pageListPrefix(page) {
+    const route = page.pathname + (isHashRoute(page) ? page.hash.split("?")[0] : "");
+    return ignorePrefix + JSON.stringify([page.origin, route]) + ":";
+  }
+
+  function listLabel(element) {
+    const label = element.getAttribute("aria-label");
+    if (label) return normalizeText(label);
+    const references = element.getAttribute("aria-labelledby")?.trim().split(/\s+/) ?? [];
+    return normalizeText(references.map((id) => document.getElementById(id)?.textContent ?? "").join(" "));
+  }
+
+  function listLocator(container) {
+    const path = [];
+    for (let element = container; element && element !== document.body; element = element.parentElement) {
+      if (element.id && document.getElementById(element.id) === element) {
+        path.unshift({ id: element.id });
+        break;
+      }
+      const { localName } = element;
+      const role = element.getAttribute("role") ?? "";
+      const similar = [...(element.parentElement?.children ?? [])].filter((sibling) =>
+        sibling.localName === localName && (sibling.getAttribute("role") ?? "") === role,
+      );
+      path.unshift({ tag: localName, role, position: similar.indexOf(element) });
+    }
+    return path;
+  }
+
+  const readClass = "list-read-marker-reviewed";
+  const stylesheet = new CSSStyleSheet();
+  stylesheet.replaceSync(`.${readClass} { filter: grayscale(1) opacity(.62) !important; }`);
+  let dimmed = new Set(document.querySelectorAll("." + readClass));
+
+  function updateDimming(rows) {
+    const next = new Set(rows);
+    for (const row of dimmed) {
+      if (!next.has(row)) row.classList.remove(readClass);
+    }
+    for (const row of next) {
+      if (!row.classList.contains(readClass)) row.classList.add(readClass);
+    }
+    dimmed = next;
+  }
+
+  const setting = `enabled:${location.protocol}//${location.hostname}/*`;
+  const readKeys = new Set();
+  const ignoredLists = new Map();
+  const ports = new Set();
+  let panelState = { entries: [], lists: [] };
+  let lastSnapshot;
+  let enabled = false;
+  let scanTimer;
+  const listPreviewLimit = 3;
+
+  function sendItems(port, error) {
+    port.postMessage({ type: "items", ...panelState, ...(error && { error }) });
+  }
+
+  function publish(nextState) {
+    const snapshot = JSON.stringify(nextState);
+    if (snapshot === lastSnapshot) return;
+    panelState = nextState;
+    lastSnapshot = snapshot;
+    for (const port of ports) sendItems(port);
+  }
+
+  function scan() {
+    scanTimer = undefined;
+    const page = new URL(location.href);
+    const prefix = pageListPrefix(page);
+    const detectedLists = detectedItems(page).map(({ container, items }, index) => {
+      const key = prefix + JSON.stringify(listLocator(container));
+      const name = listLabel(container) || "List " + (index + 1);
+      const examples = items.slice(0, listPreviewLimit).map(({ title }) => title);
+      return { items, list: { key, name, examples, count: items.length, ignored: ignoredLists.has(key) } };
+    });
+    const lists = detectedLists.map(({ list }) => list);
+    const present = new Set(lists.map(({ key }) => key));
+    for (const [key, label] of ignoredLists) {
+      if (!key.startsWith(prefix) || present.has(key)) continue;
+      // Older ignored-list records stored a single example.
+      const examples = label.examples ?? (label.example ? [label.example] : []);
+      lists.push({ key, name: label.name, examples, count: label.count ?? 0, ignored: true });
+    }
+    const items = detectedLists.filter(({ list }) => !list.ignored).flatMap(({ items }) =>
+      items.map((item) => ({ ...item, read: readKeys.has(item.key) })),
+    );
+    updateDimming(items.filter((item) => item.read).map((item) => item.row));
+    publish({ entries: items.map(({ key, title, read }) => ({ key, title, read })), lists });
+  }
+
+  function scheduleScan() {
+    if (enabled && scanTimer === undefined) scanTimer = setTimeout(scan, 100);
+  }
+
+  const observer = new MutationObserver(scheduleScan);
+  const observerOptions = {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: [
+      "href", "id", ...itemIdAttributes, "role", "hidden", "inert", "class", "style",
+      "aria-label", "aria-labelledby", "aria-hidden", "aria-current",
+    ],
+  };
+
+  function setEnabled(value) {
+    if (enabled === value && lastSnapshot !== undefined) return;
+    enabled = value;
+    if (enabled) {
+      if (!document.adoptedStyleSheets.includes(stylesheet)) document.adoptedStyleSheets.push(stylesheet);
+      observer.observe(document.documentElement, observerOptions);
+      scheduleScan();
+      return;
+    }
+
+    observer.disconnect();
+    clearTimeout(scanTimer);
+    scanTimer = undefined;
+    updateDimming([]);
+    const index = document.adoptedStyleSheets.indexOf(stylesheet);
+    if (index !== -1) document.adoptedStyleSheets.splice(index, 1);
+    publish({ entries: [], lists: [] });
+  }
+
+  async function saveReadStatus(port, message) {
+    if (message?.type !== "set-read" || typeof message.read !== "boolean") return;
+    const { key, read } = message;
+    if (!enabled || !panelState.entries.some((entry) => entry.key === key)) {
+      sendItems(port);
+      return;
+    }
+    try {
+      if (read) await chrome.storage.local.set({ [key]: true });
+      else await chrome.storage.local.remove(key);
+    } catch (error) {
+      console.error(error);
+      if (ports.has(port)) sendItems(port, "Could not save the read status.");
+    }
+  }
+
+  async function saveListStatus(port, message) {
+    const list = panelState.lists.find(({ key }) => key === message.key);
+    if (!enabled || !list || typeof message.ignored !== "boolean") return;
+    const { key, name, examples, count } = list;
+    try {
+      if (message.ignored) await chrome.storage.local.set({ [key]: { name, examples, count } });
+      else await chrome.storage.local.remove(key);
+    } catch (error) {
+      console.error(error);
+      if (ports.has(port)) sendItems(port, "Could not update ignored lists.");
+    }
+  }
+
+  function connectPanel(port) {
+    if (port.name !== "list-read-panel" || port.sender?.id !== chrome.runtime.id) return;
+    ports.add(port);
+    port.onDisconnect.addListener(() => ports.delete(port));
+    port.onMessage.addListener((message) => {
+      if (message?.type === "set-list-ignored") void saveListStatus(port, message);
+      else void saveReadStatus(port, message);
+    });
+    if (lastSnapshot !== undefined) sendItems(port);
+  }
+
+  function applyStorageChanges(changes) {
+    if (Object.hasOwn(changes, setting)) setEnabled(changes[setting].newValue === true);
+    for (const [key, { newValue }] of Object.entries(changes)) {
+      if (key.startsWith(ignorePrefix)) {
+        if (newValue) ignoredLists.set(key, newValue);
+        else ignoredLists.delete(key);
+        scheduleScan();
+        continue;
+      }
+      if (!key.startsWith(readKeyPrefix)) continue;
+      if (newValue === true) readKeys.add(key);
+      else readKeys.delete(key);
+      scheduleScan();
+    }
+  }
+
+  const navigationEvents = ["hashchange", "popstate", "pageshow"];
+  async function start() {
+    // Subscribe before the initial read so a concurrent change from another tab is replayed.
+    let pendingChanges = [];
+    function onStorageChange(changes, area) {
+      if (area !== "local") return;
+      if (pendingChanges) pendingChanges.push(changes);
+      else applyStorageChanges(changes);
+    }
+
+    chrome.runtime.onConnect.addListener(connectPanel);
+    chrome.storage.onChanged.addListener(onStorageChange);
+    for (const event of navigationEvents) window.addEventListener(event, scheduleScan);
+    try {
+      const stored = await chrome.storage.local.get(null);
+      for (const [key, value] of Object.entries(stored)) {
+        if (value === true && key.startsWith(readKeyPrefix)) readKeys.add(key);
+        if (key.startsWith(ignorePrefix)) ignoredLists.set(key, value);
+      }
+      setEnabled(stored[setting] === true);
+      for (const changes of pendingChanges) applyStorageChanges(changes);
+      pendingChanges = null;
+    } catch (error) {
+      for (const port of ports) sendItems(port, "Could not load the read status. Reload this page.");
+      chrome.runtime.onConnect.removeListener(connectPanel);
+      chrome.storage.onChanged.removeListener(onStorageChange);
+      for (const event of navigationEvents) window.removeEventListener(event, scheduleScan);
+      delete globalThis.__listReadMarkerPanel;
+      console.error(error);
+    }
+  }
+
+  void start();
+})();
